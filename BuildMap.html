@@ -1,0 +1,147 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+    <meta charset='utf-8'>
+    <title>Shipper Map</title>
+    <style>
+        html, body, #map {
+            height: 100%;
+            width: 100%;
+            margin: 0;    
+            padding: 0;
+        }
+    </style>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+    <div id='map'></div> 
+
+    <script>
+        const START_LAT = 10.761470397204876;
+        const START_LNG = 106.68219181024388;
+
+        const greenIcon = new L.Icon({
+            iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-green.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41], iconAnchor: [12, 41], popupAnchor: [1, -34], shadowSize: [41, 41]
+        });
+        const redIcon = new L.Icon({
+            iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41], iconAnchor: [12, 41], popupAnchor: [1, -34], shadowSize: [41, 41]
+        });
+
+        const map = L.map('map').setView([START_LAT, START_LNG], 14);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(map);
+
+        // Biến quản lý
+        let routeLayer = null;
+        let markers = [];
+        let destinationMarkers = {};
+        let customMapMarkers = {};
+        let startMarker = null;
+        let mapClickHandler = null;
+
+        // Hàm khởi tạo điểm xuất phát mặc định
+        function AddStartMarker() {
+            if (!startMarker) {
+                startMarker = L.marker([START_LAT, START_LNG], { icon: redIcon, name: "Kho hàng" })
+                    .addTo(map).bindPopup("<b>Điểm xuất phát</b>");
+            }
+            if (!markers.includes(startMarker)) markers.push(startMarker);
+        }
+        AddStartMarker();
+
+        // Hàm dọn dẹp toàn bộ dữ liệu trên bản đồ (trừ điểm xuất phát)
+        function clearMap() {
+            if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
+            Object.values(destinationMarkers).forEach(m => map.removeLayer(m)); destinationMarkers = {};
+            Object.values(customMapMarkers).forEach(m => map.removeLayer(m)); customMapMarkers = {};
+            markers = markers.filter(m => m === startMarker);
+            DisableMapSelection();
+        }
+
+        // Hàm bật/tắt hiển thị marker khi người dùng check/uncheck danh sách ở WinForms
+        function ToggleDestinationMarker(name, lat, lng, isChecked) {
+            const isCustom = name.startsWith('Điểm tùy chọn');
+            const dict = isCustom ? customMapMarkers : destinationMarkers;
+            if (isChecked) {
+                if (!dict[name]) {
+                    const m = L.marker([lat, lng], { icon: greenIcon, name: name }).addTo(map).bindPopup(name);
+                    dict[name] = m;
+                    markers.push(m);
+                }
+            }
+            else {
+                if (dict[name]) {
+                    map.removeLayer(dict[name]);
+                    delete dict[name];
+                    markers = markers.filter(x => x !== dict[name]);
+                }
+            }
+        }
+
+        // Hàm bật chế độ cho phép người dùng click lên bản đồ để chọn điểm
+        function EnableMapSelection(isMultiSelect) {
+            DisableMapSelection();
+            mapClickHandler = function (e) {
+                const name = `Điểm tùy chọn #${Date.now()}`;
+
+                if (window.chrome?.webview) {
+                    window.chrome.webview.postMessage(JSON.stringify({
+                        action: "DestinationSelected",
+                        latitude: e.latlng.lat,
+                        longitude: e.latlng.lng,
+                        name: name
+                    }));
+                }
+                ToggleDestinationMarker(name, e.latlng.lat, e.latlng.lng, true);
+                if (!isMultiSelect) DisableMapSelection();
+            };
+            map.on('click', mapClickHandler);
+        }
+
+        function DisableMapSelection() {
+            if (mapClickHandler) {
+                map.off('click', mapClickHandler);
+                mapClickHandler = null;
+            }
+        }
+
+        // Hàm gọi API OSRM để tìm đường đi ngắn nhất qua danh sách các điểm
+        function HienThiLichTrinhTSP(points) {
+            DisableMapSelection();
+            if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; } // Xóa lộ trình cũ nếu có
+            if (!points || points.length < 2) return;
+
+            const coords = points.map(p => `${p.Lng || p.lng},${p.Lat || p.lat}`).join(";"); 
+            const url = `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`;
+
+            fetch(url)
+                .then(r => r.json())
+                .then(data => {
+                    if (!data.routes || data.routes.length === 0) { alert("Không tìm thấy đường đi!"); return; } 
+
+                    const route = data.routes[0]; 
+                    routeLayer = L.geoJSON(route.geometry, { color: 'blue', weight: 6 }).addTo(map); 
+
+
+                    map.fitBounds(routeLayer.getBounds().pad(0.2));
+
+                    if (window.chrome?.webview) {
+                        window.chrome.webview.postMessage(JSON.stringify({
+                            action: "RouteResult",
+                            distance: route.distance,
+                            duration: route.duration
+                        }));
+                    }
+                })
+                .catch(e => alert("Lỗi API Map: " + e.message));
+        }
+    </script>
+</body>
+</html>
